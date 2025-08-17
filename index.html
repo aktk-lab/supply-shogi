@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>資源・補給線 将棋（A=戦場 / B=補給）</title>
+<style>
+ body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;background:#0b0f14;color:#e9eef6;margin:0;text-align:center}
+ .wrap{padding:14px}
+ .boards{display:grid;gap:12px}
+ @media(min-width:840px){.boards{grid-template-columns:1fr 1fr}}
+ .card{background:#121821;border:1px solid #1f2a3b;border-radius:14px;padding:12px}
+ .board{display:grid;grid-template-columns:repeat(9,1fr);margin:0 auto;border:2px solid #29364a;border-radius:8px;overflow:hidden;max-width:92vw}
+ .sq{width:10.2vw;height:10.2vw;max-width:60px;max-height:60px;display:flex;align-items:center;justify-content:center;font-size:22px}
+ .l{background:#2a3747}.d{background:#1a2836}
+ .sel{outline:2px solid #6ca6ff;outline-offset:-2px}
+ .ok{box-shadow:inset 0 0 0 3px #ffd166}
+ .w .p{transform:rotate(180deg)} .p{display:inline-block}
+ .row{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:8px 0}
+ button{background:#1b2533;color:#e9eef6;border:1px solid #26344a;border-radius:10px;padding:9px 12px}
+ small{color:#90a4b8}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h2>資源・補給線 将棋</h2>
+  <small>Aは通常（簡易：成り/持ち駒なし）。「Send 歩 to B」で歩を派遣（同座標）。Bでは前1のみ。敵陣最終段でSupply+1＆消滅。Supplyで「Drop 歩 on A」：自陣3段の空きに投入。勝敗はAの王のみ。</small>
+  <div class="row">
+    <button id="ai">Vs ランダムAI：ON</button>
+    <button id="send">Send 歩 to B</button>
+    <button id="drop">Use Supply: Drop 歩 on A</button>
+    <button id="reset">リセット</button>
+    <span id="sup" style="align-self:center;color:#90a4b8">Supply 先:0 / 後:0</span>
+  </div>
+  <div class="boards">
+    <div class="card"><h3>A（戦場）</h3><div id="A" class="board"></div></div>
+    <div class="card"><h3>B（補給線）</h3><div id="B" class="board"></div></div>
+  </div>
+  <div class="card" style="margin-top:12px"><div id="status">先手の手番</div></div>
+</div>
+<script>
+const JP={OU:'王',HI:'飛',KA:'角',KI:'金',GI:'銀',KE:'桂',KY:'香',FU:'歩'};
+const in9=(r,c)=>r>=0&&r<9&&c>=0&&c<9;
+const empty9=()=>Array.from({length:9},()=>Array(9).fill(null));
+function start(){
+  const A=empty9(),B=empty9();
+  const back=['KY','KE','GI','KI','OU','KI','GI','KE','KY'];
+  for(let c=0;c<9;c++){A[8][c]={c:'b',t:back[c]};A[0][8-c]={c:'w',t:back[c]};}
+  A[7][1]={c:'b',t:'KA'};A[7][7]={c:'b',t:'HI'};A[1][7]={c:'w',t:'KA'};A[1][1]={c:'w',t:'HI'};
+  for(let c=0;c<9;c++){A[6][c]={c:'b',t:'FU'};A[2][c]={c:'w',t:'FU'};}
+  return {A,B};
+}
+function S(board,r,c,side,dr,dc,out){const nr=r+dr,nc=c+dc;if(!in9(nr,nc))return;const t=board[nr][nc]; if(!t||t.c!==side) out.push([nr,nc]);}
+function R(board,r,c,side,dr,dc,out){let nr=r+dr,nc=c+dc; while(in9(nr,nc)){const t=board[nr][nc]; if(!t) out.push([nr,nc]); else{ if(t.c!==side) out.push([nr,nc]); break;} nr+=dr; nc+=dc;}}
+function legalA(board,r,c){
+  const p=board[r][c]; if(!p) return []; const s=p.c, d=(s==='b'?-1:1), out=[];
+  switch(p.t){
+    case 'OU': [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]].forEach(x=>S(board,r,c,s,x[0],x[1],out)); break;
+    case 'KI': [[d,-1],[d,0],[d,1],[0,-1],[0,1],[-d,0]].forEach(x=>S(board,r,c,s,x[0],x[1],out)); break;
+    case 'GI': [[d,-1],[d,0],[d,1],[-d,-1],[-d,1]].forEach(x=>S(board,r,c,s,x[0],x[1],out)); break;
+    case 'KE': S(board,r,c,s,2*d,-1,out); S(board,r,c,s,2*d,1,out); break;
+    case 'KY': R(board,r,c,s,d,0,out); break;
+    case 'HI': [[-1,0],[1,0],[0,-1],[0,1]].forEach(x=>R(board,r,c,s,x[0],x[1],out)); break;
+    case 'KA': [[-1,-1],[-1,1],[1,-1],[1,1]].forEach(x=>R(board,r,c,s,x[0],x[1],out)); break;
+    case 'FU': S(board,r,c,s,d,0,out); break;
+  }
+  return out;
+}
+const AEl=document.getElementById('A'), BEl=document.getElementById('B'), st=document.getElementById('status'), supEl=document.getElementById('sup');
+let G=start(), turn='b', pick=null, moves=[], win=null, ai=true, modeSend=false, modeDrop=false, supply={b:0,w:0};
+document.getElementById('ai').onclick=()=>{ai=!ai; event.target.textContent='Vs ランダムAI：'+(ai?'ON':'OFF');}
+document.getElementById('reset').onclick=()=>{G=start();turn='b';pick=null;moves=[];win=null;modeSend=false;modeDrop=false;supply={b:0,w:0};upd();draw();}
+document.getElementById('send').onclick=()=>{modeSend=!modeSend; modeDrop=false; event.target.textContent='Send 歩 to B'+(modeSend?'（選択中）':'');}
+document.getElementById('drop').onclick=()=>{modeDrop=!modeDrop; modeSend=false; event.target.textContent='Use Supply: Drop 歩 on A'+(modeDrop?'（選択中）':'');}
+function upd(){supEl.textContent=`Supply 先:${supply.b} / 後:${supply.w}`;}
+function draw(){
+  st.textContent = win ? (win==='b'?'先手勝ち':'後手勝ち') : ((turn==='b'?'先手':'後手')+'の手番');
+  drawBoard(AEl,'A',true); drawBoard(BEl,'B',false);
+}
+function drawBoard(root,which,inter){
+  root.innerHTML=''; const B=G[which];
+  for(let r=0;r<9;r++) for(let c=0;c<9;c++){
+    const b=document.createElement('button'); const p=B[r][c];
+    b.className='sq '+(((r+c)%2)?'d':'l')+(p?.c==='w'?' w':'');
+    if(p){ const s=document.createElement('span'); s.textContent=JP[p.t]; s.className='p'; b.appendChild(s); }
+    if(inter&&modeDrop&&which==='A'){ const ok=(turn==='b'? r>=6 : r<=2) && !p; if(ok) b.classList.add('ok'); }
+    if(inter&&pick&&pick.which===which&&pick.r===r&&pick.c===c) b.classList.add('sel');
+    if(inter&&pick&&moves.some(([rr,cc])=>rr===r&&cc===c)) b.classList.add('ok');
+    b.onclick=()=>tap(which,r,c,inter); root.appendChild(b);
+  }
+}
+function tap(which,r,c,inter){
+  if(win) return;
+  if(which==='A'&&modeDrop&&inter){
+    const empty=!G.A[r][c], zone=(turn==='b'? r>=6 : r<=2);
+    if(empty && zone && supply[turn]>0){ G.A[r][c]={c:turn,t:'FU'}; supply[turn]--; upd(); modeDrop=false; document.getElementById('drop').textContent='Use Supply: Drop 歩 on A'; end(); }
+    return;
+  }
+  if(which==='A'&&modeSend&&inter){
+    const p=G.A[r][c]; if(p&&p.t==='FU'&&p.c===turn && !G.B[r][c]){ G.B[r][c]=p; G.A[r][c]=null; modeSend=false; document.getElementById('send').textContent='Send 歩 to B'; end(); }
+    return;
+  }
+  const B=G[which], p=B[r][c];
+  if(!pick){
+    if(p && ((which==='A'&&p.c===turn) || (which==='B'&&p.c===turn&&p.t==='FU'))){
+      pick={which,r,c};
+      if(which==='A') moves=legalA(G.A,r,c);
+      else { const d=(p.c==='b'?-1:1); const nr=r+d,nc=c; moves = (in9(nr,nc)&&!G.B[nr][nc])? [[nr,nc]] : []; }
+      draw();
+    } return;
+  }
+  const ok=(pick.which===which)&&moves.some(([rr,cc])=>rr===r&&cc===c);
+  if(ok){
+    const [sr,sc]=[pick.r,pick.c]; const mv=B[sr][sc]; const cap=B[r][c];
+    B[r][c]=mv; B[sr][sc]=null;
+    if(which==='A' && cap?.t==='OU'){ win=turn; draw(); return; }
+    if(which==='B'){ if((mv.c==='b'&&r===0)||(mv.c==='w'&&r===8)){ supply[mv.c]++; upd(); B[r][c]=null; } }
+    G[which]=B; end();
+  } else if(p && ((which==='A'&&p.c===turn)||(which==='B'&&p.c===turn&&p.t==='FU'))){
+    pick={which,r,c};
+    if(which==='A') moves=legalA(G.A,r,c);
+    else { const d=(p.c==='b'?-1:1); const nr=r+d,nc=c; moves = (in9(nr,nc)&&!G.B[nr][nc])? [[nr,nc]] : []; }
+    draw();
+  } else { pick=null; moves=[]; draw(); }
+}
+function end(){ pick=null; moves=[]; turn=(turn==='b'?'w':'b'); draw(); maybeAI(); }
+function allMovesA(side){ const out=[]; for(let r=0;r<9;r++) for(let c=0;c<9;c++){ const p=G.A[r][c]; if(p&&p.c===side){ for(const [nr,nc] of legalA(G.A,r,c)) out.push([r,c,nr,nc]); } } return out; }
+function maybeAI(){ if(!ai||win||turn!=='w')return; setTimeout(()=>{ const ms=allMovesA('w'); if(!ms.length){win='b'; draw(); return;} const m=ms[Math.random()*ms.length|0]; const p=G.A[m[0]][m[1]]; const cap=G.A[m[2]][m[3]]; G.A[m[2]][m[3]]=p; G.A[m[0]][m[1]]=null; if(cap?.t==='OU'){win='w'; draw(); return;} turn='b'; draw(); },240); }
+draw();
+</script>
+</body>
+</html>
